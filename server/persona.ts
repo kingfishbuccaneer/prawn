@@ -1,17 +1,15 @@
 import fs from 'fs/promises';
 import path from 'path';
-import crypto from 'crypto';
 import type { PersonaUpdateItem } from '../shared/types.ts';
-import { recordActivityEvent } from './activity.ts';
 
 const PERSONA_FILE = path.resolve(process.cwd(), 'persona.md');
 let cache: { mtimeMs: number; text: string } | null = null;
 let missingWarned = false;
 
-const personaUpdates: PersonaUpdateItem[] = [];
-
+// persona.md is edited in the repo, not by the bot, so there is nothing to list here.
+// Kept so the dashboard's data shape stays the same.
 export function getPersonaUpdates(): PersonaUpdateItem[] {
-  return [...personaUpdates];
+  return [];
 }
 
 /**
@@ -37,28 +35,4 @@ export async function loadPersona(
     }
   }
   return text.replace(/\{\{name\}\}/g, vars.name).replace(/\{\{operator\}\}/g, vars.operator);
-}
-
-export async function savePersona(text: string): Promise<string> {
-  const trimmed = text.trim();
-  if (!trimmed) throw new Error('Persona text cannot be empty');
-  await fs.writeFile(PERSONA_FILE, trimmed, 'utf8');
-  try {
-    const stat = await fs.stat(PERSONA_FILE);
-    cache = { mtimeMs: stat.mtimeMs, text: trimmed };
-  } catch {
-    cache = { mtimeMs: Date.now(), text: trimmed };
-  }
-
-  const updateItem: PersonaUpdateItem = {
-    id: crypto.randomUUID().slice(0, 8),
-    timestamp: new Date().toISOString(),
-    preview: trimmed.slice(0, 200).replace(/\n/g, ' '),
-    fullLength: trimmed.length,
-  };
-  personaUpdates.unshift(updateItem);
-  if (personaUpdates.length > 10) personaUpdates.pop();
-
-  recordActivityEvent('info', 'Prawn rewrote persona.md successfully');
-  return trimmed;
 }

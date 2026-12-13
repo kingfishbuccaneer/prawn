@@ -33,6 +33,8 @@ const DATA_DIR = path.resolve(process.cwd(), 'data');
 const DATA_FILE = path.join(DATA_DIR, 'bot-state.json');
 const KEY_PREFIX = 'companion:';
 const REDIS_DEBOUNCE_MS = 1000;
+const REDIS_RETRY_MS = 15_000;
+const REDIS_TIMEOUT_MS = 10_000;
 const MAX_MESSAGES_PER_CHANNEL = 150;
 const MAX_MESSAGES_TOTAL = 1000;
 const MAX_MEMORY_CHARS = 6000;
@@ -142,6 +144,7 @@ async function redisCommand<T = unknown>(cfg: UpstashConfig, command: unknown[])
       'Content-Type': 'application/json',
     },
     body: JSON.stringify(command),
+    signal: AbortSignal.timeout(REDIS_TIMEOUT_MS),
   });
   const bodyText = await res.text();
   if (!res.ok) {
@@ -165,6 +168,7 @@ async function redisPipeline(cfg: UpstashConfig, commands: unknown[][]): Promise
         'Content-Type': 'application/json',
       },
       body: JSON.stringify(chunk),
+      signal: AbortSignal.timeout(REDIS_TIMEOUT_MS),
     });
     const bodyText = await res.text();
     if (!res.ok) {
@@ -259,6 +263,7 @@ async function flushRedis(): Promise<void> {
         console.error('Failed to persist bot state to Upstash Redis (will retry on next save):', err);
         for (const d of docsToWrite) dirtyDocs.add(d);
         for (const ch of channelsToWrite) dirtyMessageChannels.add(ch);
+        scheduleRedisFlush(REDIS_RETRY_MS); // don't wait for the next message to try again
         break;
       }
     }
@@ -272,13 +277,23 @@ async function flushRedis(): Promise<void> {
   }
 }
 
-function scheduleRedisFlush(): void {
+function scheduleRedisFlush(delayMs = REDIS_DEBOUNCE_MS): void {
   if (!redisConfig) return;
   if (redisTimer) clearTimeout(redisTimer);
   redisTimer = setTimeout(() => {
     redisTimer = null;
     void flushRedis();
-  }, REDIS_DEBOUNCE_MS);
+  }, delayMs);
+}
+
+/** Write any pending changes to Redis now. Call this on shutdown. */
+export async function flushStoreNow(): Promise<void> {
+  if (redisTimer) {
+    clearTimeout(redisTimer);
+    redisTimer = null;
+  }
+  await flushRedis();
+  if (dirtyDocs.size > 0 || dirtyMessageChannels.size > 0) await flushRedis();
 }
 
 function markDirty(target?: { docs?: DirtyDoc[]; messageChannels?: string[] }): void {

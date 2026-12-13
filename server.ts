@@ -1,5 +1,6 @@
 import 'dotenv/config';
-import express from 'express';
+import crypto from 'crypto';
+import express, { type NextFunction, type Request, type Response } from 'express';
 import path from 'path';
 import { createServer as createViteServer } from 'vite';
 import type { AppStateSnapshot, TaskPriority } from './shared/types.ts';
@@ -15,6 +16,7 @@ import {
   createTask,
   deleteReminder,
   deleteTask,
+  flushStoreNow,
   getPersistedSnapshot,
   initStore,
   subscribeStateChanges,
@@ -35,6 +37,54 @@ function buildSnapshot(): AppStateSnapshot {
   };
 }
 
+// ---- Access control -------------------------------------------------------
+// The dashboard only needs discord status, bot activity and persona updates, so
+// anyone without the token gets a redacted snapshot. Every other route needs
+// DASHBOARD_TOKEN (sent as the x-dashboard-token header or a Bearer token).
+
+function getDashboardToken(): string {
+  return (process.env.DASHBOARD_TOKEN ?? '').trim();
+}
+
+function hasValidToken(req: Request): boolean {
+  const expected = getDashboardToken();
+  if (!expected) return false;
+  const auth = req.get('authorization') ?? '';
+  const provided = (req.get('x-dashboard-token') ?? (auth.startsWith('Bearer ') ? auth.slice(7) : '')).trim();
+  if (!provided) return false;
+  const a = crypto.createHash('sha256').update(provided).digest();
+  const b = crypto.createHash('sha256').update(expected).digest();
+  return crypto.timingSafeEqual(a, b);
+}
+
+function requireToken(req: Request, res: Response, next: NextFunction): void {
+  if (hasValidToken(req)) {
+    next();
+    return;
+  }
+  if (!getDashboardToken()) {
+    res.status(403).json({ error: 'This API is disabled. Set DASHBOARD_TOKEN to enable it.' });
+    return;
+  }
+  res.status(401).json({ error: 'Missing or invalid dashboard token.' });
+}
+
+function buildPublicSnapshot(): AppStateSnapshot {
+  const full = buildSnapshot();
+  return {
+    tasks: [],
+    reminders: [],
+    messages: [],
+    settings: { ...full.settings, systemPrompt: '', allowedChannelIds: [] },
+    discord: { ...full.discord, channels: [] },
+    activity: full.activity,
+    personaUpdates: full.personaUpdates,
+  };
+}
+
+const OPEN_ROUTES = new Set(['GET /api/state', 'GET /api/events', 'POST /api/discord/reconnect']);
+let lastPublicReconnectAt = 0;
+
 async function startServer(): Promise<void> {
   await initStore();
   startReminderScheduler();
@@ -43,9 +93,16 @@ async function startServer(): Promise<void> {
   const app = express();
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '1mb' }));
+  app.use('/api', (req, res, next) => {
+    if (OPEN_ROUTES.has(`${req.method} ${req.baseUrl}${req.path}`)) {
+      next();
+      return;
+    }
+    requireToken(req, res, next);
+  });
 
-  app.get('/api/state', (_req, res) => {
-    res.json(buildSnapshot());
+  app.get('/api/state', (req, res) => {
+    res.json(hasValidToken(req) ? buildSnapshot() : buildPublicSnapshot());
   });
 
   app.get('/api/events', (req, res) => {
@@ -54,8 +111,9 @@ async function startServer(): Promise<void> {
     res.setHeader('Connection', 'keep-alive');
     res.flushHeaders?.();
 
+    const authed = hasValidToken(req);
     const pushState = () => {
-      res.write(`data: ${JSON.stringify(buildSnapshot())}\n\n`);
+      res.write(`data: ${JSON.stringify(authed ? buildSnapshot() : buildPublicSnapshot())}\n\n`);
     };
 
     pushState();
@@ -259,7 +317,16 @@ async function startServer(): Promise<void> {
     res.json(updated);
   });
 
-  app.post('/api/discord/reconnect', async (_req, res) => {
+  app.post('/api/discord/reconnect', async (req, res) => {
+    if (!hasValidToken(req)) {
+      // Visitors may press the dashboard's Reconnect button, but not more than once every 30 s.
+      const now = Date.now();
+      if (now - lastPublicReconnectAt < 30_000) {
+        res.status(429).json({ error: 'Reconnect was just requested. Try again in a moment.' });
+        return;
+      }
+      lastPublicReconnectAt = now;
+    }
     const discordStatus = await connectDiscordBot();
     res.json(discordStatus);
   });
@@ -283,5 +350,13 @@ async function startServer(): Promise<void> {
     console.log(`RelayFlash server listening on http://0.0.0.0:${port}`);
   });
 }
+
+async function shutdown(signal: string): Promise<void> {
+  console.log(`${signal} received, saving state before exit…`);
+  await Promise.race([flushStoreNow(), new Promise((resolve) => setTimeout(resolve, 8000))]);
+  process.exit(0);
+}
+process.on('SIGTERM', () => void shutdown('SIGTERM'));
+process.on('SIGINT', () => void shutdown('SIGINT'));
 
 void startServer();

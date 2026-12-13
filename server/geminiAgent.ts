@@ -33,7 +33,7 @@ import {
 } from './store.ts';
 import { fetchDiscordChannelHistory, getDiscordStatus, updatePresence } from './discordBot.ts';
 import { formatLocal, parseIsoInZone, zonedLocalToDate } from './time.ts';
-import { loadPersona, savePersona } from './persona.ts';
+import { loadPersona } from './persona.ts';
 import { VOICE } from './voice.ts';
 import {
   failBotActivity,
@@ -213,7 +213,7 @@ const toolDeclarations: FunctionDeclaration[] = [
   {
     name: 'read_chat_logs',
     description:
-      'Read stored conversation logs, rolling summaries, and live Discord message history for the current channel, another channel, or across all channels. When asked for all messages or full history, omit limit (defaults to 100, max 200) instead of passing a small limit.',
+      'Read stored conversation logs, rolling summaries, and live Discord message history for the current channel, another channel, or across all channels. Returns the latest 30 messages by default (max 100). Use the query parameter to find specific things instead of reading everything.',
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -227,30 +227,9 @@ const toolDeclarations: FunctionDeclaration[] = [
         },
         limit: {
           type: Type.NUMBER,
-          description: 'Max messages to return (1-200, defaults to 100).',
+          description: 'Max messages to return (1-100, defaults to 30).',
         },
       },
-    },
-  },
-  {
-    name: 'update_persona',
-    description:
-      'Rewrite or update the persona.md file that defines your behavior and instructions. Use this when the operator explicitly asks you to change, rewrite, or update your persona rules or system behavior.',
-    parameters: {
-      type: Type.OBJECT,
-      properties: {
-        text: { type: Type.STRING, description: 'The complete new markdown content for persona.md.' },
-      },
-      required: ['text'],
-    },
-  },
-  {
-    name: 'get_token_status',
-    description:
-      'Check current model availability, active status (online/idle/dnd), and estimated remaining quota or cooldown status for the primary and fallback models.',
-    parameters: {
-      type: Type.OBJECT,
-      properties: {},
     },
   },
 ];
@@ -446,51 +425,15 @@ async function executeToolCall(
         };
       }
 
-      case 'update_persona': {
-        const text = String(args.text ?? '').trim();
-        if (!text) return failure(name, 'text is required.', 'Empty persona update');
-        const saved = await savePersona(text);
-        return {
-          result: { saved: true, chars: saved.length },
-          summary: { tool: name, summary: 'Rewrote persona.md', ok: true },
-        };
-      }
-
-      case 'get_token_status': {
-        const now = Date.now();
-        const primaryCooldown = modelCooldownUntil.get(MODEL) ?? 0;
-        const fallbackCooldown = modelCooldownUntil.get(FALLBACK_LITE_MODEL) ?? 0;
-        const primaryAvailable = primaryCooldown <= now;
-        const fallbackAvailable = fallbackCooldown <= now;
-
-        const statusSummary = primaryAvailable
-          ? `Primary model (${MODEL}) is active and available.`
-          : fallbackAvailable
-            ? `Primary model (${MODEL}) is in cooldown/quota limit. Currently running on fallback (${FALLBACK_LITE_MODEL}).`
-            : 'All models currently in quota cooldown or rate-limited.';
-
-        return {
-          result: {
-            primaryModel: MODEL,
-            primaryAvailable,
-            primaryCooldownRemainingSec: Math.max(0, Math.ceil((primaryCooldown - now) / 1000)),
-            fallbackModel: FALLBACK_LITE_MODEL,
-            fallbackAvailable,
-            fallbackCooldownRemainingSec: Math.max(0, Math.ceil((fallbackCooldown - now) / 1000)),
-            statusSummary,
-          },
-          summary: { tool: name, summary: statusSummary, ok: true },
-        };
-      }
-
       case 'read_chat_logs': {
         const rawChannel = typeof args.channel === 'string' ? args.channel.trim() : 'current';
         const query = typeof args.query === 'string' ? args.query.trim().toLowerCase() : '';
         const limit =
           typeof args.limit === 'number' && Number.isFinite(args.limit)
-            ? Math.max(1, Math.min(200, Math.floor(args.limit)))
-            : 100;
+            ? Math.max(1, Math.min(100, Math.floor(args.limit)))
+            : 30;
         const snapshot = getPersistedSnapshot();
+        const clip = (text: string): string => (text.length > 500 ? `${text.slice(0, 500)}…` : text);
 
         type LogEntry = {
           channelId: string;
@@ -514,7 +457,7 @@ async function executeToolCall(
           channelName: m.channelName,
           role: m.role,
           authorName: m.authorName,
-          content: m.content,
+          content: clip(m.content),
           timestamp: m.timestamp,
           localTime: formatLocal(new Date(m.timestamp), tz),
         });
@@ -544,7 +487,7 @@ async function executeToolCall(
                 channelName: chName || chId,
                 role: dm.role,
                 authorName: dm.authorName,
-                content: dm.content,
+                content: clip(dm.content),
                 timestamp: dm.timestamp,
                 localTime: formatLocal(new Date(dm.timestamp), tz),
               });
@@ -602,7 +545,7 @@ async function executeToolCall(
           const storedNonDiscord = snapshot.messages
             .filter((m) => !channelsToFetch.has(m.channelId))
             .map(toEntry);
-          const perChannelLimit = Math.max(25, Math.min(100, limit));
+          const perChannelLimit = Math.min(25, limit);
           const mergedGroups = await Promise.all(
             [...channelsToFetch.entries()].map(([chId, chName]) =>
               mergeDiscordChannel(
@@ -777,7 +720,10 @@ async function generate(
         lastError = new Error(parsed.friendlyMessage);
 
         if (parsed.isQuota) {
-          const cooldownMs = Math.min(Math.max(parsed.retryDelayMs ?? 0, 30 * 60_1000), 6 * 3600_000);
+          // Daily quota: wait at least 30 min (max 6 h). Per-minute limit: wait what Google says (15 s to 5 min).
+          const cooldownMs = parsed.isDailyQuota
+            ? Math.min(Math.max(parsed.retryDelayMs ?? 0, 30 * 60_000), 6 * 3_600_000)
+            : Math.min(Math.max(parsed.retryDelayMs ?? 0, 15_000), 5 * 60_000);
           const wasCooled = (modelCooldownUntil.get(model) ?? 0) > Date.now();
           modelCooldownUntil.set(model, Date.now() + cooldownMs);
           if (idx < candidates.length - 1) {
@@ -839,7 +785,7 @@ async function buildSystemInstruction(opts: {
     `Current local time (${settings.timezone}): ${local}. ISO UTC: ${now.toISOString()}. Today: ${getTodayDateString(settings.timezone)}.`,
     opts.withTools
       ? [
-          'Your tools: create, list, complete, and delete reminders; create, list, update, and delete tasks; update_memory; update_persona; get_token_status; read_chat_logs (reads stored chat logs, rolling summaries, and Discord message history). You can do nothing else, so if asked for anything beyond that, say you cannot do it yet.',
+          'Your tools: create, list, complete, and delete reminders; create, list, update, and delete tasks; update_memory; read_chat_logs (reads stored chat logs, rolling summaries, and Discord message history). You can do nothing else, so if asked for anything beyond that, say you cannot do it yet.',
           'Reminders: use dueInMinutes for relative times and dueLocal (YYYY-MM-DD HH:mm in the local timezone above) for clock times. If no time was given, ask. Never guess one.',
           'After a tool succeeds, confirm the exact title and time or date in your own voice. If a tool fails, say what failed in your own voice. If it lists candidates, ask which one.',
         ].join('\n')
@@ -962,9 +908,9 @@ export async function runChatTurn(ctx: ChatTurnContext): Promise<{
     }
     
     // 1-hour limit for acknowledging the switch to the lower model
-    const isSwitchNoticeDue = now - state.lastSwitchNotice > 60 * 60_1000;
+    const isSwitchNoticeDue = now - state.lastSwitchNotice > 60 * 60_000;
     // 15-minute limit for mentioning tiredness generally
-    const isTiredNoticeDue = now - state.lastTiredNotice > 15 * 60_1000;
+    const isTiredNoticeDue = now - state.lastTiredNotice > 15 * 60_000;
 
     if (isSwitchNoticeDue) {
       state.lastSwitchNotice = now;
@@ -1073,10 +1019,6 @@ export async function runChatTurn(ctx: ChatTurnContext): Promise<{
           recordActivityEvent('info', summary.summary);
         } else if (toolName === 'update_memory') {
           recordActivityEvent('info', 'Updated memory notes');
-        } else if (toolName === 'update_persona') {
-          recordActivityEvent('info', 'Rewrote persona.md');
-        } else if (toolName === 'get_token_status') {
-          recordActivityEvent('info', summary.summary);
         }
         responseParts.push({ functionResponse: { id: fc.id, name: toolName, response: result } });
       }

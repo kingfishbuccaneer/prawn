@@ -1,0 +1,732 @@
+INSTRUCTIONS FOR THE AI STUDIO AGENT: PLEASE READ ALL OF THIS FIRST
+
+This file is a list of exact edits to apply to the project. Apply them mechanically.
+Do not interpret, improve, refactor, rename, or "fix" anything else. Do not add files
+or features that are not listed. Do not change package.json beyond what is listed.
+
+Three kinds of items appear below, each introduced by a line starting with "##### ".
+
+1. EDIT: a pair of blocks. In the named file, find the text between the line
+   "<<<<<<< SEARCH" and the line "=======" (the search text). It appears exactly once,
+   character for character, including spaces and blank lines. Replace it with the text
+   between the line "=======" and the line ">>>>>>> REPLACE". Apply the edits for a file
+   in the order given. Leave out the marker lines themselves.
+
+2. WHOLE FILE: replace the entire contents of the named file with the text between the
+   line "<<<<<<< CONTENT" and the line ">>>>>>> END". Leave out the marker lines.
+
+3. DELETE: delete the named file.
+
+If an EDIT's search text does not match exactly once, STOP. Do not guess or improvise.
+Tell me which edit number failed and what the file contains at that spot, then wait.
+
+When finished, tell me: how many edits you applied, which files you changed or deleted,
+and confirm you changed nothing else.
+
+##### EDIT 1 of 24 | file: server.ts
+<<<<<<< SEARCH
+import 'dotenv/config';
+import express from 'express';
+import path from 'path';
+import { createServer as createViteServer } from 'vite';
+import type { AppStateSnapshot, TaskPriority } from './shared/types.ts';
+=======
+import 'dotenv/config';
+import crypto from 'crypto';
+import express, { type NextFunction, type Request, type Response } from 'express';
+import path from 'path';
+import { createServer as createViteServer } from 'vite';
+import type { AppStateSnapshot, TaskPriority } from './shared/types.ts';
+>>>>>>> REPLACE
+
+##### EDIT 2 of 24 | file: server.ts
+<<<<<<< SEARCH
+  createTask,
+  deleteReminder,
+  deleteTask,
+  getPersistedSnapshot,
+  initStore,
+  subscribeStateChanges,
+=======
+  createTask,
+  deleteReminder,
+  deleteTask,
+  flushStoreNow,
+  getPersistedSnapshot,
+  initStore,
+  subscribeStateChanges,
+>>>>>>> REPLACE
+
+##### EDIT 3 of 24 | file: server.ts
+<<<<<<< SEARCH
+  };
+}
+
+async function startServer(): Promise<void> {
+  await initStore();
+  startReminderScheduler();
+=======
+  };
+}
+
+// ---- Access control -------------------------------------------------------
+// The dashboard only needs discord status, bot activity and persona updates, so
+// anyone without the token gets a redacted snapshot. Every other route needs
+// DASHBOARD_TOKEN (sent as the x-dashboard-token header or a Bearer token).
+
+function getDashboardToken(): string {
+  return (process.env.DASHBOARD_TOKEN ?? '').trim();
+}
+
+function hasValidToken(req: Request): boolean {
+  const expected = getDashboardToken();
+  if (!expected) return false;
+  const auth = req.get('authorization') ?? '';
+  const provided = (req.get('x-dashboard-token') ?? (auth.startsWith('Bearer ') ? auth.slice(7) : '')).trim();
+  if (!provided) return false;
+  const a = crypto.createHash('sha256').update(provided).digest();
+  const b = crypto.createHash('sha256').update(expected).digest();
+  return crypto.timingSafeEqual(a, b);
+}
+
+function requireToken(req: Request, res: Response, next: NextFunction): void {
+  if (hasValidToken(req)) {
+    next();
+    return;
+  }
+  if (!getDashboardToken()) {
+    res.status(403).json({ error: 'This API is disabled. Set DASHBOARD_TOKEN to enable it.' });
+    return;
+  }
+  res.status(401).json({ error: 'Missing or invalid dashboard token.' });
+}
+
+function buildPublicSnapshot(): AppStateSnapshot {
+  const full = buildSnapshot();
+  return {
+    tasks: [],
+    reminders: [],
+    messages: [],
+    settings: { ...full.settings, systemPrompt: '', allowedChannelIds: [] },
+    discord: { ...full.discord, channels: [] },
+    activity: full.activity,
+    personaUpdates: full.personaUpdates,
+  };
+}
+
+const OPEN_ROUTES = new Set(['GET /api/state', 'GET /api/events', 'POST /api/discord/reconnect']);
+let lastPublicReconnectAt = 0;
+
+async function startServer(): Promise<void> {
+  await initStore();
+  startReminderScheduler();
+>>>>>>> REPLACE
+
+##### EDIT 4 of 24 | file: server.ts
+<<<<<<< SEARCH
+  const app = express();
+  app.set('trust proxy', 1);
+  app.use(express.json({ limit: '1mb' }));
+
+  app.get('/api/state', (_req, res) => {
+    res.json(buildSnapshot());
+  });
+
+  app.get('/api/events', (req, res) => {
+=======
+  const app = express();
+  app.set('trust proxy', 1);
+  app.use(express.json({ limit: '1mb' }));
+  app.use('/api', (req, res, next) => {
+    if (OPEN_ROUTES.has(`${req.method} ${req.baseUrl}${req.path}`)) {
+      next();
+      return;
+    }
+    requireToken(req, res, next);
+  });
+
+  app.get('/api/state', (req, res) => {
+    res.json(hasValidToken(req) ? buildSnapshot() : buildPublicSnapshot());
+  });
+
+  app.get('/api/events', (req, res) => {
+>>>>>>> REPLACE
+
+##### EDIT 5 of 24 | file: server.ts
+<<<<<<< SEARCH
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders?.();
+
+    const pushState = () => {
+      res.write(`data: ${JSON.stringify(buildSnapshot())}\n\n`);
+    };
+
+    pushState();
+=======
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders?.();
+
+    const authed = hasValidToken(req);
+    const pushState = () => {
+      res.write(`data: ${JSON.stringify(authed ? buildSnapshot() : buildPublicSnapshot())}\n\n`);
+    };
+
+    pushState();
+>>>>>>> REPLACE
+
+##### EDIT 6 of 24 | file: server.ts
+<<<<<<< SEARCH
+    res.json(updated);
+  });
+
+  app.post('/api/discord/reconnect', async (_req, res) => {
+    const discordStatus = await connectDiscordBot();
+    res.json(discordStatus);
+  });
+=======
+    res.json(updated);
+  });
+
+  app.post('/api/discord/reconnect', async (req, res) => {
+    if (!hasValidToken(req)) {
+      // Visitors may press the dashboard's Reconnect button, but not more than once every 30 s.
+      const now = Date.now();
+      if (now - lastPublicReconnectAt < 30_000) {
+        res.status(429).json({ error: 'Reconnect was just requested. Try again in a moment.' });
+        return;
+      }
+      lastPublicReconnectAt = now;
+    }
+    const discordStatus = await connectDiscordBot();
+    res.json(discordStatus);
+  });
+>>>>>>> REPLACE
+
+##### EDIT 7 of 24 | file: server.ts
+<<<<<<< SEARCH
+  });
+}
+
+void startServer();
+
+=======
+  });
+}
+
+async function shutdown(signal: string): Promise<void> {
+  console.log(`${signal} received, saving state before exit…`);
+  await Promise.race([flushStoreNow(), new Promise((resolve) => setTimeout(resolve, 8000))]);
+  process.exit(0);
+}
+process.on('SIGTERM', () => void shutdown('SIGTERM'));
+process.on('SIGINT', () => void shutdown('SIGINT'));
+
+void startServer();
+
+>>>>>>> REPLACE
+
+##### EDIT 8 of 24 | file: server/geminiAgent.ts
+<<<<<<< SEARCH
+} from './store.ts';
+import { fetchDiscordChannelHistory, getDiscordStatus, updatePresence } from './discordBot.ts';
+import { formatLocal, parseIsoInZone, zonedLocalToDate } from './time.ts';
+import { loadPersona, savePersona } from './persona.ts';
+import { VOICE } from './voice.ts';
+import {
+  failBotActivity,
+=======
+} from './store.ts';
+import { fetchDiscordChannelHistory, getDiscordStatus, updatePresence } from './discordBot.ts';
+import { formatLocal, parseIsoInZone, zonedLocalToDate } from './time.ts';
+import { loadPersona } from './persona.ts';
+import { VOICE } from './voice.ts';
+import {
+  failBotActivity,
+>>>>>>> REPLACE
+
+##### EDIT 9 of 24 | file: server/geminiAgent.ts
+<<<<<<< SEARCH
+  {
+    name: 'read_chat_logs',
+    description:
+      'Read stored conversation logs, rolling summaries, and live Discord message history for the current channel, another channel, or across all channels. When asked for all messages or full history, omit limit (defaults to 100, max 200) instead of passing a small limit.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+=======
+  {
+    name: 'read_chat_logs',
+    description:
+      'Read stored conversation logs, rolling summaries, and live Discord message history for the current channel, another channel, or across all channels. Returns the latest 30 messages by default (max 100). Use the query parameter to find specific things instead of reading everything.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+>>>>>>> REPLACE
+
+##### EDIT 10 of 24 | file: server/geminiAgent.ts
+<<<<<<< SEARCH
+        },
+        limit: {
+          type: Type.NUMBER,
+          description: 'Max messages to return (1-200, defaults to 100).',
+        },
+      },
+    },
+  },
+  {
+    name: 'update_persona',
+    description:
+      'Rewrite or update the persona.md file that defines your behavior and instructions. Use this when the operator explicitly asks you to change, rewrite, or update your persona rules or system behavior.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        text: { type: Type.STRING, description: 'The complete new markdown content for persona.md.' },
+      },
+      required: ['text'],
+    },
+  },
+  {
+    name: 'get_token_status',
+    description:
+      'Check current model availability, active status (online/idle/dnd), and estimated remaining quota or cooldown status for the primary and fallback models.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {},
+    },
+  },
+];
+=======
+        },
+        limit: {
+          type: Type.NUMBER,
+          description: 'Max messages to return (1-100, defaults to 30).',
+        },
+      },
+    },
+  },
+];
+>>>>>>> REPLACE
+
+##### EDIT 11 of 24 | file: server/geminiAgent.ts
+<<<<<<< SEARCH
+        };
+      }
+
+      case 'update_persona': {
+        const text = String(args.text ?? '').trim();
+        if (!text) return failure(name, 'text is required.', 'Empty persona update');
+        const saved = await savePersona(text);
+        return {
+          result: { saved: true, chars: saved.length },
+          summary: { tool: name, summary: 'Rewrote persona.md', ok: true },
+        };
+      }
+
+      case 'get_token_status': {
+        const now = Date.now();
+        const primaryCooldown = modelCooldownUntil.get(MODEL) ?? 0;
+        const fallbackCooldown = modelCooldownUntil.get(FALLBACK_LITE_MODEL) ?? 0;
+        const primaryAvailable = primaryCooldown <= now;
+        const fallbackAvailable = fallbackCooldown <= now;
+
+        const statusSummary = primaryAvailable
+          ? `Primary model (${MODEL}) is active and available.`
+          : fallbackAvailable
+            ? `Primary model (${MODEL}) is in cooldown/quota limit. Currently running on fallback (${FALLBACK_LITE_MODEL}).`
+            : 'All models currently in quota cooldown or rate-limited.';
+
+        return {
+          result: {
+            primaryModel: MODEL,
+            primaryAvailable,
+            primaryCooldownRemainingSec: Math.max(0, Math.ceil((primaryCooldown - now) / 1000)),
+            fallbackModel: FALLBACK_LITE_MODEL,
+            fallbackAvailable,
+            fallbackCooldownRemainingSec: Math.max(0, Math.ceil((fallbackCooldown - now) / 1000)),
+            statusSummary,
+          },
+          summary: { tool: name, summary: statusSummary, ok: true },
+        };
+      }
+
+      case 'read_chat_logs': {
+        const rawChannel = typeof args.channel === 'string' ? args.channel.trim() : 'current';
+        const query = typeof args.query === 'string' ? args.query.trim().toLowerCase() : '';
+        const limit =
+          typeof args.limit === 'number' && Number.isFinite(args.limit)
+            ? Math.max(1, Math.min(200, Math.floor(args.limit)))
+            : 100;
+        const snapshot = getPersistedSnapshot();
+
+        type LogEntry = {
+          channelId: string;
+=======
+        };
+      }
+
+      case 'read_chat_logs': {
+        const rawChannel = typeof args.channel === 'string' ? args.channel.trim() : 'current';
+        const query = typeof args.query === 'string' ? args.query.trim().toLowerCase() : '';
+        const limit =
+          typeof args.limit === 'number' && Number.isFinite(args.limit)
+            ? Math.max(1, Math.min(100, Math.floor(args.limit)))
+            : 30;
+        const snapshot = getPersistedSnapshot();
+        const clip = (text: string): string => (text.length > 500 ? `${text.slice(0, 500)}…` : text);
+
+        type LogEntry = {
+          channelId: string;
+>>>>>>> REPLACE
+
+##### EDIT 12 of 24 | file: server/geminiAgent.ts
+<<<<<<< SEARCH
+          channelName: m.channelName,
+          role: m.role,
+          authorName: m.authorName,
+          content: m.content,
+          timestamp: m.timestamp,
+          localTime: formatLocal(new Date(m.timestamp), tz),
+        });
+=======
+          channelName: m.channelName,
+          role: m.role,
+          authorName: m.authorName,
+          content: clip(m.content),
+          timestamp: m.timestamp,
+          localTime: formatLocal(new Date(m.timestamp), tz),
+        });
+>>>>>>> REPLACE
+
+##### EDIT 13 of 24 | file: server/geminiAgent.ts
+<<<<<<< SEARCH
+                channelName: chName || chId,
+                role: dm.role,
+                authorName: dm.authorName,
+                content: dm.content,
+                timestamp: dm.timestamp,
+                localTime: formatLocal(new Date(dm.timestamp), tz),
+              });
+=======
+                channelName: chName || chId,
+                role: dm.role,
+                authorName: dm.authorName,
+                content: clip(dm.content),
+                timestamp: dm.timestamp,
+                localTime: formatLocal(new Date(dm.timestamp), tz),
+              });
+>>>>>>> REPLACE
+
+##### EDIT 14 of 24 | file: server/geminiAgent.ts
+<<<<<<< SEARCH
+          const storedNonDiscord = snapshot.messages
+            .filter((m) => !channelsToFetch.has(m.channelId))
+            .map(toEntry);
+          const perChannelLimit = Math.max(25, Math.min(100, limit));
+          const mergedGroups = await Promise.all(
+            [...channelsToFetch.entries()].map(([chId, chName]) =>
+              mergeDiscordChannel(
+=======
+          const storedNonDiscord = snapshot.messages
+            .filter((m) => !channelsToFetch.has(m.channelId))
+            .map(toEntry);
+          const perChannelLimit = Math.min(25, limit);
+          const mergedGroups = await Promise.all(
+            [...channelsToFetch.entries()].map(([chId, chName]) =>
+              mergeDiscordChannel(
+>>>>>>> REPLACE
+
+##### EDIT 15 of 24 | file: server/geminiAgent.ts
+<<<<<<< SEARCH
+        lastError = new Error(parsed.friendlyMessage);
+
+        if (parsed.isQuota) {
+          const cooldownMs = Math.min(Math.max(parsed.retryDelayMs ?? 0, 30 * 60_1000), 6 * 3600_000);
+          const wasCooled = (modelCooldownUntil.get(model) ?? 0) > Date.now();
+          modelCooldownUntil.set(model, Date.now() + cooldownMs);
+          if (idx < candidates.length - 1) {
+=======
+        lastError = new Error(parsed.friendlyMessage);
+
+        if (parsed.isQuota) {
+          // Daily quota: wait at least 30 min (max 6 h). Per-minute limit: wait what Google says (15 s to 5 min).
+          const cooldownMs = parsed.isDailyQuota
+            ? Math.min(Math.max(parsed.retryDelayMs ?? 0, 30 * 60_000), 6 * 3_600_000)
+            : Math.min(Math.max(parsed.retryDelayMs ?? 0, 15_000), 5 * 60_000);
+          const wasCooled = (modelCooldownUntil.get(model) ?? 0) > Date.now();
+          modelCooldownUntil.set(model, Date.now() + cooldownMs);
+          if (idx < candidates.length - 1) {
+>>>>>>> REPLACE
+
+##### EDIT 16 of 24 | file: server/geminiAgent.ts
+<<<<<<< SEARCH
+    `Current local time (${settings.timezone}): ${local}. ISO UTC: ${now.toISOString()}. Today: ${getTodayDateString(settings.timezone)}.`,
+    opts.withTools
+      ? [
+          'Your tools: create, list, complete, and delete reminders; create, list, update, and delete tasks; update_memory; update_persona; get_token_status; read_chat_logs (reads stored chat logs, rolling summaries, and Discord message history). You can do nothing else, so if asked for anything beyond that, say you cannot do it yet.',
+          'Reminders: use dueInMinutes for relative times and dueLocal (YYYY-MM-DD HH:mm in the local timezone above) for clock times. If no time was given, ask. Never guess one.',
+          'After a tool succeeds, confirm the exact title and time or date in your own voice. If a tool fails, say what failed in your own voice. If it lists candidates, ask which one.',
+        ].join('\n')
+=======
+    `Current local time (${settings.timezone}): ${local}. ISO UTC: ${now.toISOString()}. Today: ${getTodayDateString(settings.timezone)}.`,
+    opts.withTools
+      ? [
+          'Your tools: create, list, complete, and delete reminders; create, list, update, and delete tasks; update_memory; read_chat_logs (reads stored chat logs, rolling summaries, and Discord message history). You can do nothing else, so if asked for anything beyond that, say you cannot do it yet.',
+          'Reminders: use dueInMinutes for relative times and dueLocal (YYYY-MM-DD HH:mm in the local timezone above) for clock times. If no time was given, ask. Never guess one.',
+          'After a tool succeeds, confirm the exact title and time or date in your own voice. If a tool fails, say what failed in your own voice. If it lists candidates, ask which one.',
+        ].join('\n')
+>>>>>>> REPLACE
+
+##### EDIT 17 of 24 | file: server/geminiAgent.ts
+<<<<<<< SEARCH
+    }
+    
+    // 1-hour limit for acknowledging the switch to the lower model
+    const isSwitchNoticeDue = now - state.lastSwitchNotice > 60 * 60_1000;
+    // 15-minute limit for mentioning tiredness generally
+    const isTiredNoticeDue = now - state.lastTiredNotice > 15 * 60_1000;
+
+    if (isSwitchNoticeDue) {
+      state.lastSwitchNotice = now;
+=======
+    }
+    
+    // 1-hour limit for acknowledging the switch to the lower model
+    const isSwitchNoticeDue = now - state.lastSwitchNotice > 60 * 60_000;
+    // 15-minute limit for mentioning tiredness generally
+    const isTiredNoticeDue = now - state.lastTiredNotice > 15 * 60_000;
+
+    if (isSwitchNoticeDue) {
+      state.lastSwitchNotice = now;
+>>>>>>> REPLACE
+
+##### EDIT 18 of 24 | file: server/geminiAgent.ts
+<<<<<<< SEARCH
+          recordActivityEvent('info', summary.summary);
+        } else if (toolName === 'update_memory') {
+          recordActivityEvent('info', 'Updated memory notes');
+        } else if (toolName === 'update_persona') {
+          recordActivityEvent('info', 'Rewrote persona.md');
+        } else if (toolName === 'get_token_status') {
+          recordActivityEvent('info', summary.summary);
+        }
+        responseParts.push({ functionResponse: { id: fc.id, name: toolName, response: result } });
+      }
+=======
+          recordActivityEvent('info', summary.summary);
+        } else if (toolName === 'update_memory') {
+          recordActivityEvent('info', 'Updated memory notes');
+        }
+        responseParts.push({ functionResponse: { id: fc.id, name: toolName, response: result } });
+      }
+>>>>>>> REPLACE
+
+##### EDIT 19 of 24 | file: server/store.ts
+<<<<<<< SEARCH
+const DATA_FILE = path.join(DATA_DIR, 'bot-state.json');
+const KEY_PREFIX = 'companion:';
+const REDIS_DEBOUNCE_MS = 1000;
+const MAX_MESSAGES_PER_CHANNEL = 150;
+const MAX_MESSAGES_TOTAL = 1000;
+const MAX_MEMORY_CHARS = 6000;
+=======
+const DATA_FILE = path.join(DATA_DIR, 'bot-state.json');
+const KEY_PREFIX = 'companion:';
+const REDIS_DEBOUNCE_MS = 1000;
+const REDIS_RETRY_MS = 15_000;
+const REDIS_TIMEOUT_MS = 10_000;
+const MAX_MESSAGES_PER_CHANNEL = 150;
+const MAX_MESSAGES_TOTAL = 1000;
+const MAX_MEMORY_CHARS = 6000;
+>>>>>>> REPLACE
+
+##### EDIT 20 of 24 | file: server/store.ts
+<<<<<<< SEARCH
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(command),
+  });
+  const bodyText = await res.text();
+  if (!res.ok) {
+=======
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(command),
+    signal: AbortSignal.timeout(REDIS_TIMEOUT_MS),
+  });
+  const bodyText = await res.text();
+  if (!res.ok) {
+>>>>>>> REPLACE
+
+##### EDIT 21 of 24 | file: server/store.ts
+<<<<<<< SEARCH
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(chunk),
+    });
+    const bodyText = await res.text();
+    if (!res.ok) {
+=======
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(chunk),
+      signal: AbortSignal.timeout(REDIS_TIMEOUT_MS),
+    });
+    const bodyText = await res.text();
+    if (!res.ok) {
+>>>>>>> REPLACE
+
+##### EDIT 22 of 24 | file: server/store.ts
+<<<<<<< SEARCH
+        console.error('Failed to persist bot state to Upstash Redis (will retry on next save):', err);
+        for (const d of docsToWrite) dirtyDocs.add(d);
+        for (const ch of channelsToWrite) dirtyMessageChannels.add(ch);
+        break;
+      }
+    }
+=======
+        console.error('Failed to persist bot state to Upstash Redis (will retry on next save):', err);
+        for (const d of docsToWrite) dirtyDocs.add(d);
+        for (const ch of channelsToWrite) dirtyMessageChannels.add(ch);
+        scheduleRedisFlush(REDIS_RETRY_MS); // don't wait for the next message to try again
+        break;
+      }
+    }
+>>>>>>> REPLACE
+
+##### EDIT 23 of 24 | file: server/store.ts
+<<<<<<< SEARCH
+  }
+}
+
+function scheduleRedisFlush(): void {
+  if (!redisConfig) return;
+  if (redisTimer) clearTimeout(redisTimer);
+  redisTimer = setTimeout(() => {
+    redisTimer = null;
+    void flushRedis();
+  }, REDIS_DEBOUNCE_MS);
+}
+
+function markDirty(target?: { docs?: DirtyDoc[]; messageChannels?: string[] }): void {
+=======
+  }
+}
+
+function scheduleRedisFlush(delayMs = REDIS_DEBOUNCE_MS): void {
+  if (!redisConfig) return;
+  if (redisTimer) clearTimeout(redisTimer);
+  redisTimer = setTimeout(() => {
+    redisTimer = null;
+    void flushRedis();
+  }, delayMs);
+}
+
+/** Write any pending changes to Redis now. Call this on shutdown. */
+export async function flushStoreNow(): Promise<void> {
+  if (redisTimer) {
+    clearTimeout(redisTimer);
+    redisTimer = null;
+  }
+  await flushRedis();
+  if (dirtyDocs.size > 0 || dirtyMessageChannels.size > 0) await flushRedis();
+}
+
+function markDirty(target?: { docs?: DirtyDoc[]; messageChannels?: string[] }): void {
+>>>>>>> REPLACE
+
+##### EDIT 24 of 24 | file: package.json
+<<<<<<< SEARCH
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "autoprefixer": "^10.4.21",
+    "esbuild": "^0.25.0",
+    "tailwindcss": "^4.3.3",
+    "tsx": "^4.21.0",
+    "typescript": "^7.0.2",
+=======
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "autoprefixer": "^10.4.21",
+    "esbuild": "^0.28.0",
+    "tailwindcss": "^4.3.3",
+    "tsx": "^4.21.0",
+    "typescript": "^7.0.2",
+>>>>>>> REPLACE
+
+##### WHOLE FILE | file: server/persona.ts
+<<<<<<< CONTENT
+import fs from 'fs/promises';
+import path from 'path';
+import type { PersonaUpdateItem } from '../shared/types.ts';
+
+const PERSONA_FILE = path.resolve(process.cwd(), 'persona.md');
+let cache: { mtimeMs: number; text: string } | null = null;
+let missingWarned = false;
+
+// persona.md is edited in the repo, not by the bot, so there is nothing to list here.
+// Kept so the dashboard's data shape stays the same.
+export function getPersonaUpdates(): PersonaUpdateItem[] {
+  return [];
+}
+
+/**
+ * Reads persona.md (re-read automatically when the file changes).
+ * Falls back to `fallback` if the file is missing.
+ */
+export async function loadPersona(
+  vars: { name: string; operator: string },
+  fallback: string,
+): Promise<string> {
+  let text = fallback;
+  try {
+    const stat = await fs.stat(PERSONA_FILE);
+    if (!cache || cache.mtimeMs !== stat.mtimeMs) {
+      cache = { mtimeMs: stat.mtimeMs, text: await fs.readFile(PERSONA_FILE, 'utf8') };
+    }
+    text = cache.text;
+    missingWarned = false;
+  } catch {
+    if (!missingWarned) {
+      console.warn('persona.md not found, using the default prompt');
+      missingWarned = true;
+    }
+  }
+  return text.replace(/\{\{name\}\}/g, vars.name).replace(/\{\{operator\}\}/g, vars.operator);
+}
+>>>>>>> END
+
+##### WHOLE FILE | file: .env.example
+<<<<<<< CONTENT
+# GEMINI_API_KEY: Required for Gemini AI API calls.
+# AI Studio automatically injects this at runtime from user secrets.
+# Users configure this via the Secrets panel in the AI Studio UI.
+GEMINI_API_KEY="MY_GEMINI_API_KEY"
+
+# APP_URL: The URL where this applet is hosted.
+# AI Studio automatically injects this at runtime with the Cloud Run service URL.
+# Used for self-referential links, OAuth callbacks, and API endpoints.
+APP_URL="MY_APP_URL"
+
+# DISCORD_BOT_TOKEN: Discord Bot token from the Discord Developer Portal (Bot tab).
+# Set via Settings > Secrets in AI Studio to connect the live Discord gateway.
+DISCORD_BOT_TOKEN=
+
+# UPSTASH_REDIS_REST_URL & UPSTASH_REDIS_REST_TOKEN: Optional durable storage via Upstash Redis.
+UPSTASH_REDIS_REST_URL=
+UPSTASH_REDIS_REST_TOKEN=
+
+# OWNER_ID: Your own Discord user id. The bot ignores everyone else. Required.
+OWNER_ID=
+
+# DASHBOARD_TOKEN: Secret for the web dashboard API. Without it the dashboard only
+# shows a redacted status view and every other /api route is disabled.
+DASHBOARD_TOKEN=
+
+# Optional
+# BOT_NAME=
+# GEMINI_MODEL=gemini-4-hydrogen
+# THINKING_LEVEL=LOW
+>>>>>>> END
+
+##### DELETE | file: public/assets/aistudio/companion-patch-bundle_8ed0f0b3.txt
+
