@@ -1,0 +1,6 @@
+{
+  "name": "RelayFlash",
+  "description": "Gemini 3.8 Flash Discord chatbot for operator conversation, scheduled channel reminders, and daily task management.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
