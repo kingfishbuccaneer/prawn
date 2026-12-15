@@ -385,7 +385,7 @@ async function startServer(): Promise<void> {
 
   const port = Number(process.env.PORT) || 3000;
   app.listen(port, '0.0.0.0', () => {
-    console.log(`RelayFlash server listening on http://0.0.0.0:${port}`);
+    console.log(`Prawn server listening on http://0.0.0.0:${port}`);
   });
 }
 

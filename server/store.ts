@@ -43,7 +43,7 @@ const MAX_PROMPT_CHARS = 20000;
 const ALL_BASE_DOCS: DirtyDoc[] = ['settings', 'memory', 'tasks', 'reminders', 'summaries'];
 
 const DEFAULT_SETTINGS: BotSettings = {
-  botName: 'RelayFlash',
+  botName: 'Prawn',
   systemPrompt:
     'You are a concise, friendly assistant running inside Discord. Chat naturally with the operator and use your reminder and task tools when asked. (persona.md in the project root overrides this prompt.)',
   triggerMode: 'mention_or_dm',
