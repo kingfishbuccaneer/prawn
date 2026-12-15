@@ -1072,7 +1072,14 @@ export async function runChatTurn(ctx: ChatTurnContext): Promise<{
       const functionCalls = response.functionCalls;
 
       if (!functionCalls || functionCalls.length === 0) {
-        const text = (response.text ?? '').trim();
+        let text = (response.text ?? '').trim();
+        // Strip any accidental bracketed lines like [search_wikipedia succeeds] or [update_memory succeeded]
+        text = text
+          .split('\n')
+          .filter((line) => !/^\s*\[\s*[a-z0-9_]+\s*(succeeds|failed|success|error|done|...)?\s*\]\s*$/i.test(line))
+          .join('\n')
+          .trim();
+
         if (text) {
           finalText = text;
           break;
