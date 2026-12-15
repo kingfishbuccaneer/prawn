@@ -1,4 +1,4 @@
-const USER_AGENT = 'PrawnBot/1.0 (https://github.com/aomorifishmarket)';
+const USER_AGENT = 'PrawnBot/1.0 (Wikipedia-Lookup-Client)';
 
 export interface WikipediaResult {
   found: boolean;
