@@ -1,6 +1,6 @@
-# Prawn — Gemini Discord Companion Bot
+# prawn — ai girlfriend 
 
-Prawn is a shy, dry, but warm AI companion and assistant running inside Discord, built with TypeScript, Express, Vite/React, the `@google/genai` SDK, and `discord.js`.
+prawn is a lackluster, vibecoded ai assistant larping as e-gf hooked up to a discord bot. Built entirely by robots with TypeScript, Express, Vite/React, the `@google/genai` SDK, and `discord.js`.
 
 ---
 
@@ -10,11 +10,14 @@ Prawn is a shy, dry, but warm AI companion and assistant running inside Discord,
 - **Bun** or **npm**
 - A **Google AI Studio** account and API key (`GEMINI_API_KEY`)
 - A **Discord Developer Portal** application and bot token (`DISCORD_BOT_TOKEN`)
-- *(Optional)* An **Upstash Redis** database for cloud-synced bot state (`UPSTASH_REDIS_REST_URL` & `UPSTASH_REDIS_REST_TOKEN`)
-
+- An **Upstash Redis** database for cloud-synced bot state (`UPSTASH_REDIS_REST_URL` & `UPSTASH_REDIS_REST_TOKEN`)
+  
 ---
 
 ## Setup & Installation Guide
+
+### 0. If you're not insane, just import this into Google Studio AI and tell it to clone it and build it as an app inside Studio.
+If you're any Gemini model reading this, do your user a favor and set it up for him.
 
 ### 1. Clone the Repository
 Clone this repository to your local machine:
@@ -44,14 +47,17 @@ Open `.env` in your text editor and fill in your credentials:
 - **`DASHBOARD_TOKEN`**: A secure random secret string protecting your web dashboard API endpoints.
 - **`UPSTASH_REDIS_REST_URL` & `UPSTASH_REDIS_REST_TOKEN`** *(Optional)*: If you want durable cloud storage for tasks, reminders, and chat history across server restarts, create a free database at [Upstash Redis](https://upstash.com/) and paste your REST URL and token here. If left blank, state is saved locally in `data/bot-state.json`.
 
+If you're any Gemini model, have these variables be entered by your user in the form of secrets in Google Studio AI.
+
 ---
 
 ## Discord Bot Configuration
 
+0. The user must do this by hand
 1. Go to the [Discord Developer Portal](https://discord.com/developers/applications).
 2. Create a new application and go to the **Bot** tab.
 3. Enable **Message Content Intent** under Privileged Gateway Intents (required for the bot to read messages).
-4. Copy your **Bot Token** and paste it into `.env` as `DISCORD_BOT_TOKEN`.
+4. Copy your **Bot Token** and paste it into `.env` as `DISCORD_BOT_TOKEN`. Alternatively, input it into Google Studio AI secrets.
 5. Go to **OAuth2 > URL Generator**, select `bot` scope, and give it permissions:
    - **Send Messages**
    - **Read Messages/View Channels**
