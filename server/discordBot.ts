@@ -247,11 +247,16 @@ async function processBatch(message: Message, text: string): Promise<void> {
     await sendBubbles(channel, replyText);
     finishBotActivity('Reply sent');
   } catch (err) {
-    console.error('Discord message handling failed:', err);
-    const errMsg = err instanceof Error ? err.message : 'Unknown error';
-    failBotActivity('Failed to reply', `Failed to reply: ${errMsg}`);
+    const errMsg = err instanceof Error ? err.message : String(err);
+    failBotActivity('Failed to reply', `Notice: ${errMsg}`);
     try {
-      await channel.send(VOICE.error);
+      if (/rate limit|quota|RESOURCE_EXHAUSTED/i.test(errMsg)) {
+        await channel.send(VOICE.rateLimited);
+      } else if (/GEMINI_API_KEY/i.test(errMsg)) {
+        await channel.send(VOICE.missingKey);
+      } else {
+        await channel.send(VOICE.error);
+      }
     } catch {
       // permissions may have changed
     }
@@ -387,6 +392,31 @@ export async function connectDiscordBot(): Promise<DiscordStatus> {
     notifyStateChange();
   }
 
+  return getDiscordStatus();
+}
+
+export async function disconnectDiscordBot(): Promise<DiscordStatus> {
+  if (client) {
+    try {
+      await client.destroy();
+    } catch {
+      // ignore
+    }
+    client = null;
+  }
+  status = {
+    ...status,
+    state: 'disconnected',
+    botTag: null,
+    botId: null,
+    guildCount: 0,
+    channels: [],
+    connectedAt: null,
+    lastError: null,
+  };
+  setBotActivity('idle', 'Bot disconnected / offline');
+  recordActivityEvent('info', 'Discord gateway disconnected');
+  notifyStateChange();
   return getDiscordStatus();
 }
 

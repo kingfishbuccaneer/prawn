@@ -1,11 +1,13 @@
 import 'dotenv/config';
 import crypto from 'crypto';
+import fs from 'fs';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import path from 'path';
 import { createServer as createViteServer } from 'vite';
 import type { AppStateSnapshot, TaskPriority } from './shared/types.ts';
 import {
   connectDiscordBot,
+  disconnectDiscordBot,
   getDiscordStatus,
   startReminderScheduler,
 } from './server/discordBot.ts';
@@ -82,7 +84,13 @@ function buildPublicSnapshot(): AppStateSnapshot {
   };
 }
 
-const OPEN_ROUTES = new Set(['GET /api/state', 'GET /api/events', 'POST /api/discord/reconnect']);
+const OPEN_ROUTES = new Set([
+  'GET /api/state',
+  'GET /api/events',
+  'GET /api/state/download',
+  'POST /api/discord/reconnect',
+  'POST /api/discord/disconnect',
+]);
 let lastPublicReconnectAt = 0;
 
 async function startServer(): Promise<void> {
@@ -93,8 +101,24 @@ async function startServer(): Promise<void> {
   const app = express();
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '1mb' }));
+
+  app.get('/api/state/download', async (_req, res) => {
+    try {
+      const filePath = path.resolve(process.cwd(), 'data/bot-state.json');
+      const raw = await fs.promises.readFile(filePath, 'utf8');
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Content-Disposition', 'attachment; filename="bot-state.json"');
+      res.send(raw);
+    } catch {
+      res.status(404).json({ error: 'bot-state.json not found.' });
+    }
+  });
+
   app.use('/api', (req, res, next) => {
-    if (OPEN_ROUTES.has(`${req.method} ${req.baseUrl}${req.path}`)) {
+    if (
+      (req.method === 'GET' && (req.path === '/state' || req.path === '/events' || req.path === '/state/download')) ||
+      (req.method === 'POST' && (req.path === '/discord/reconnect' || req.path === '/discord/disconnect'))
+    ) {
       next();
       return;
     }
@@ -329,6 +353,20 @@ async function startServer(): Promise<void> {
     }
     const discordStatus = await connectDiscordBot();
     res.json(discordStatus);
+  });
+
+  app.post('/api/discord/disconnect', async (_req, res) => {
+    const discordStatus = await disconnectDiscordBot();
+    res.json(discordStatus);
+  });
+
+  app.get('/api/state/download', (_req, res) => {
+    const filePath = path.resolve(process.cwd(), 'data/bot-state.json');
+    res.download(filePath, 'bot-state.json', (err) => {
+      if (err && !res.headersSent) {
+        res.status(404).json({ error: 'bot-state.json not found.' });
+      }
+    });
   });
 
   if (process.env.NODE_ENV !== 'production') {

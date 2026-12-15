@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { RefreshCw } from 'lucide-react';
+import { Download, PowerOff, RefreshCw } from 'lucide-react';
 import type { AppStateSnapshot, BotActivityPhase } from '../shared/types.ts';
 
 const STUCK_THRESHOLD_SEC = 25;
@@ -39,6 +39,7 @@ export default function App() {
   const [snapshot, setSnapshot] = useState<AppStateSnapshot | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [reconnecting, setReconnecting] = useState(false);
+  const [disconnecting, setDisconnecting] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   useEffect(() => {
@@ -108,6 +109,19 @@ export default function App() {
     }
   };
 
+  const handleDisconnect = async () => {
+    setDisconnecting(true);
+    try {
+      await fetch('/api/discord/disconnect', { method: 'POST' });
+      const res = await fetch('/api/state');
+      if (res.ok) {
+        setSnapshot((await res.json()) as AppStateSnapshot);
+      }
+    } finally {
+      setDisconnecting(false);
+    }
+  };
+
   if (loadError) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-[#0F172A] px-6 text-slate-100">
@@ -151,18 +165,40 @@ export default function App() {
             <h1 className="font-display text-lg font-semibold text-slate-100">
               Discord Gateway
             </h1>
-            <button
-              type="button"
-              onClick={() => void handleReconnect()}
-              disabled={reconnecting}
-              className="inline-flex items-center gap-2 rounded-md bg-[#5865F2] px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-[#4752C4] disabled:opacity-50 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-400"
-            >
-              <RefreshCw
-                className={`h-3.5 w-3.5 ${reconnecting ? 'animate-spin' : ''}`}
-                aria-hidden="true"
-              />
-              {reconnecting ? 'Reconnecting…' : 'Reconnect'}
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <a
+                href="/api/state/download"
+                download="bot-state.json"
+                className="inline-flex items-center gap-2 rounded-md border border-slate-700 bg-slate-800 px-3.5 py-2 text-xs font-medium text-slate-200 transition-colors hover:bg-slate-700 hover:text-white whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-400"
+              >
+                <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                Download State
+              </a>
+              <button
+                type="button"
+                onClick={() => void handleDisconnect()}
+                disabled={disconnecting || reconnecting || discord.state === 'disconnected'}
+                className="inline-flex items-center gap-2 rounded-md border border-rose-500/40 bg-rose-950/20 px-3.5 py-2 text-xs font-medium text-rose-300 transition-colors hover:bg-rose-950/40 hover:text-rose-200 disabled:opacity-40 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-rose-400"
+              >
+                <PowerOff
+                  className={`h-3.5 w-3.5 ${disconnecting ? 'animate-pulse' : ''}`}
+                  aria-hidden="true"
+                />
+                {disconnecting ? 'Disconnecting…' : 'Disconnect'}
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleReconnect()}
+                disabled={reconnecting || disconnecting}
+                className="inline-flex items-center gap-2 rounded-md bg-[#5865F2] px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-[#4752C4] disabled:opacity-50 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-400"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${reconnecting ? 'animate-spin' : ''}`}
+                  aria-hidden="true"
+                />
+                {reconnecting ? 'Reconnecting…' : 'Reconnect'}
+              </button>
+            </div>
           </div>
 
           <div className="mt-5 grid gap-6 sm:grid-cols-2">

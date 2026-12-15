@@ -1,6 +1,8 @@
 import {
   FunctionDeclaration,
   GoogleGenAI,
+  HarmBlockThreshold,
+  HarmCategory,
   Type,
   type Content,
   type GenerateContentConfig,
@@ -41,10 +43,11 @@ import {
   recordActivityEvent,
   setBotActivity,
 } from './activity.ts';
+import { searchWikipedia } from './wikipedia.ts';
 
 // Override with GEMINI_MODEL in your secrets if the model id changes.
-const DEFAULT_MODEL = 'gemini-4-hydrogen';
-const FALLBACK_LITE_MODEL = 'gemini-3.5-flash-lite';
+const DEFAULT_MODEL = 'gemini-3.5-flash-lite';
+const FALLBACK_LITE_MODEL = 'gemini-4-hydrogen';
 const MODEL = process.env.GEMINI_MODEL?.trim() || DEFAULT_MODEL;
 const MAX_OUTPUT_TOKENS = 1200; // thinking tokens count against this, so keep headroom
 const MAX_TOOL_ROUNDS = 5;
@@ -60,8 +63,8 @@ const channelFallbackMap = new Map<string, { lastSwitchNotice: number; lastTired
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 function getAiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey || apiKey.trim().length === 0) {
+  const apiKey = (process.env.GEMINI_API_KEY || process.env.API_KEY || '').trim();
+  if (!apiKey) {
     throw new Error(
       'GEMINI_API_KEY is not configured. Open Settings > Secrets in AI Studio to attach your Gemini API key.',
     );
@@ -72,9 +75,35 @@ function getAiClient(): GoogleGenAI {
   });
 }
 
+const CUSTOM_SAFETY_SETTINGS = [
+  {
+    category: HarmCategory.HARM_CATEGORY_HARASSMENT,
+    threshold: HarmBlockThreshold.BLOCK_ONLY_HIGH,
+  },
+  {
+    category: HarmCategory.HARM_CATEGORY_HATE_SPEECH,
+    threshold: HarmBlockThreshold.BLOCK_ONLY_HIGH,
+  },
+  {
+    category: HarmCategory.HARM_CATEGORY_DANGEROUS_CONTENT,
+    threshold: HarmBlockThreshold.BLOCK_ONLY_HIGH,
+  },
+  {
+    category: HarmCategory.HARM_CATEGORY_CIVIC_INTEGRITY,
+    threshold: HarmBlockThreshold.BLOCK_ONLY_HIGH,
+  },
+  {
+    category: HarmCategory.HARM_CATEGORY_SEXUALLY_EXPLICIT,
+    threshold: HarmBlockThreshold.BLOCK_NONE,
+  },
+];
+
 /** Chat doesn't need deep reasoning. Set THINKING_LEVEL=off in secrets to omit it entirely. */
 function baseConfig(model: string): GenerateContentConfig {
-  const config: GenerateContentConfig = { maxOutputTokens: MAX_OUTPUT_TOKENS };
+  const config: GenerateContentConfig = {
+    maxOutputTokens: MAX_OUTPUT_TOKENS,
+    safetySettings: CUSTOM_SAFETY_SETTINGS,
+  };
   const rawEnv = process.env.THINKING_LEVEL;
   if (model === FALLBACK_LITE_MODEL && (rawEnv === undefined || rawEnv.trim() === '')) {
     return config;
@@ -230,6 +259,21 @@ const toolDeclarations: FunctionDeclaration[] = [
           description: 'Max messages to return (1-100, defaults to 30).',
         },
       },
+    },
+  },
+  {
+    name: 'search_wikipedia',
+    description:
+      'Search Wikipedia and fetch an article summary for encyclopedic facts, concepts, historical events, people, places, or definitions. Use ONLY when the operator explicitly asks to search or check Wikipedia or look up a topic.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        query: {
+          type: Type.STRING,
+          description: 'The topic, person, place, or concept to search on Wikipedia.',
+        },
+      },
+      required: ['query'],
     },
   },
 ];
@@ -593,6 +637,34 @@ async function executeToolCall(
         };
       }
 
+      case 'search_wikipedia': {
+        const query = String(args.query ?? '').trim();
+        if (!query) {
+          return failure(name, 'No search topic was provided.', 'Missing search topic');
+        }
+        const data = await searchWikipedia(query);
+        if (!data.found) {
+          return {
+            result: { found: false, message: data.message ?? `No Wikipedia article found for "${query}".` },
+            summary: { tool: name, summary: `Wikipedia: no article for "${query}"`, ok: true },
+          };
+        }
+        return {
+          result: {
+            found: true,
+            title: data.title,
+            description: data.description,
+            extract: data.extract,
+            relatedTitles: data.relatedTitles,
+          },
+          summary: {
+            tool: name,
+            summary: `Wikipedia: found "${data.title}"`,
+            ok: true,
+          },
+        };
+      }
+
       default:
         return failure(name, `Unknown tool: ${name}`, `Unknown tool ${name}`);
     }
@@ -720,6 +792,13 @@ async function generate(
         lastError = new Error(parsed.friendlyMessage);
 
         if (parsed.isQuota) {
+          // Transient per-minute rate limit: try waiting up to 3s and retry before falling back
+          if (!parsed.isDailyQuota && attempt < 2) {
+            const waitMs = Math.min(Math.max(parsed.retryDelayMs ?? (attempt === 0 ? 1500 : 3000), 1000), 3500);
+            await sleep(waitMs);
+            continue;
+          }
+
           // Daily quota: wait at least 30 min (max 6 h). Per-minute limit: wait what Google says (15 s to 5 min).
           const cooldownMs = parsed.isDailyQuota
             ? Math.min(Math.max(parsed.retryDelayMs ?? 0, 30 * 60_000), 6 * 3_600_000)
@@ -785,7 +864,9 @@ async function buildSystemInstruction(opts: {
     `Current local time (${settings.timezone}): ${local}. ISO UTC: ${now.toISOString()}. Today: ${getTodayDateString(settings.timezone)}.`,
     opts.withTools
       ? [
-          'Your tools: create, list, complete, and delete reminders; create, list, update, and delete tasks; update_memory; read_chat_logs (reads stored chat logs, rolling summaries, and Discord message history). You can do nothing else, so if asked for anything beyond that, say you cannot do it yet.',
+          'Your tools: Google Search (built-in live web search), search_wikipedia (Wikipedia article lookup), reminders, tasks, update_memory, and read_chat_logs.',
+          'SEARCH POLICY: You must ONLY use Google Search or search_wikipedia when the operator explicitly asks you to search, look up, check, or verify something. Never search unsolicited or on normal conversational messages.',
+          'PRESENTATION POLICY: When answering using search results or Wikipedia, assimilate the information completely into your own concise, shy, natural voice and persona. Do NOT post URLs, hyperlinks, website addresses, or bracketed citation markers (like [1], [2], or [source]) in your message.',
           'Reminders: use dueInMinutes for relative times and dueLocal (YYYY-MM-DD HH:mm in the local timezone above) for clock times. If no time was given, ask. Never guess one.',
           'After a tool succeeds, confirm the exact title and time or date in your own voice. If a tool fails, say what failed in your own voice. If it lists candidates, ask which one.',
         ].join('\n')
@@ -899,7 +980,7 @@ export async function runChatTurn(ctx: ChatTurnContext): Promise<{
   let retriedEmpty = false;
 
   const activeModel = getCandidateModels()[0];
-  if (activeModel === FALLBACK_LITE_MODEL) {
+  if (MODEL !== FALLBACK_LITE_MODEL && activeModel === FALLBACK_LITE_MODEL) {
     const now = Date.now();
     let state = channelFallbackMap.get(ctx.channelId);
     if (!state) {
@@ -939,6 +1020,7 @@ export async function runChatTurn(ctx: ChatTurnContext): Promise<{
   const toolLabel = (name: string): string => {
     if (name === 'read_chat_logs') return 'Reading chat logs…';
     if (name === 'update_memory') return 'Updating memory…';
+    if (name === 'search_wikipedia') return 'Searching Wikipedia…';
     if (name.includes('reminder')) return 'Checking reminders…';
     if (name.includes('task')) return 'Checking tasks…';
     return 'Checking tools…';
@@ -967,7 +1049,11 @@ export async function runChatTurn(ctx: ChatTurnContext): Promise<{
         response = await generate(ai, contents, (model) => ({
           ...baseConfig(model),
           systemInstruction,
-          tools: [{ functionDeclarations: toolDeclarations }],
+          tools: [
+            { googleSearch: {} },
+            { functionDeclarations: toolDeclarations },
+          ],
+          toolConfig: { includeServerSideToolInvocations: true },
         }));
       } finally {
         clearTimeout(stuckTimer);
@@ -975,6 +1061,11 @@ export async function runChatTurn(ctx: ChatTurnContext): Promise<{
 
       if (stuckWarned) {
         recordActivityEvent('info', 'Model responded after delay');
+      }
+
+      const searchQueries = response.candidates?.[0]?.groundingMetadata?.webSearchQueries;
+      if (searchQueries && searchQueries.length > 0) {
+        recordActivityEvent('info', `Searched Google: ${searchQueries.join('; ')}`);
       }
 
       const candidateContent = response.candidates?.[0]?.content;
@@ -1015,6 +1106,8 @@ export async function runChatTurn(ctx: ChatTurnContext): Promise<{
               ? `Failed to read logs: ${summary.summary}`
               : `Tool failed: ${summary.summary}`,
           );
+        } else if (toolName === 'search_wikipedia') {
+          recordActivityEvent('info', summary.summary);
         } else if (toolName === 'read_chat_logs') {
           recordActivityEvent('info', summary.summary);
         } else if (toolName === 'update_memory') {
@@ -1048,11 +1141,33 @@ export async function runChatTurn(ctx: ChatTurnContext): Promise<{
 
     return { replyText: finalText, toolsUsed };
   } catch (err) {
-    if (ctx.source !== 'discord') {
-      const msg = err instanceof Error ? err.message : 'Unknown error';
-      failBotActivity('Failed to reply', `Failed to reply: ${msg}`);
+    const errMsg = err instanceof Error ? err.message : String(err);
+    if (/rate limit|quota|RESOURCE_EXHAUSTED|429/i.test(errMsg)) {
+      finalText = VOICE.rateLimited;
+      recordActivityEvent('warn', 'All models rate limited — replied with pause notice');
+      finishBotActivity('Paused for rate limit');
+    } else if (/GEMINI_API_KEY/i.test(errMsg)) {
+      finalText = VOICE.missingKey;
+      recordActivityEvent('error', 'API key missing — replied with key notice');
+      finishBotActivity('Waiting for API key');
+    } else {
+      if (ctx.source !== 'discord') {
+        failBotActivity('Failed to reply', `Notice: ${errMsg}`);
+      }
+      throw err;
     }
-    throw err;
+
+    await addMessage({
+      channelId: ctx.channelId,
+      channelName: ctx.channelName,
+      source: ctx.source,
+      role: 'assistant',
+      authorName: process.env.BOT_NAME?.trim() || settings.botName,
+      content: finalText,
+      toolsUsed: toolsUsed.length > 0 ? toolsUsed : undefined,
+    });
+
+    return { replyText: finalText, toolsUsed };
   }
 }
 
