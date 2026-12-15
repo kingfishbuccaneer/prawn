@@ -86,3 +86,4 @@ npm start
 
 - All conversation history, reminders, tasks, and memories are stored locally in `data/bot-state.json` (which is excluded via `.gitignore`).
 - When cloning or sharing the project, your personal data and tokens remain completely private.
+- Logs are only saved in upstash and discord. No one can see them except your prawn and yourself.
