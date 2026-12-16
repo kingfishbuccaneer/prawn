@@ -35,7 +35,7 @@ import {
 } from './store.ts';
 import { fetchDiscordChannelHistory, getDiscordStatus, updatePresence } from './discordBot.ts';
 import { formatLocal, parseIsoInZone, zonedLocalToDate } from './time.ts';
-import { loadPersona } from './persona.ts';
+import { loadPersona, getRawPersonaText } from './persona.ts';
 import { VOICE } from './voice.ts';
 import {
   failBotActivity,
@@ -44,6 +44,7 @@ import {
   setBotActivity,
 } from './activity.ts';
 import { searchWikipedia } from './wikipedia.ts';
+import { searchWeb } from './webSearch.ts';
 
 // Override with GEMINI_MODEL in your secrets if the model id changes.
 const DEFAULT_MODEL = 'gemini-3.5-flash-lite';
@@ -262,6 +263,21 @@ const toolDeclarations: FunctionDeclaration[] = [
     },
   },
   {
+    name: 'search_web',
+    description:
+      'Perform a live web search for current events, facts, news, scores, or general queries. Use ONLY when the operator explicitly asks you to search the web, look up, check, or google something.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        query: {
+          type: Type.STRING,
+          description: 'The search query.',
+        },
+      },
+      required: ['query'],
+    },
+  },
+  {
     name: 'search_wikipedia',
     description:
       'Search Wikipedia and fetch an article summary for encyclopedic facts, concepts, historical events, people, places, or definitions. Use ONLY when the operator explicitly asks to search or check Wikipedia or look up a topic.',
@@ -274,6 +290,15 @@ const toolDeclarations: FunctionDeclaration[] = [
         },
       },
       required: ['query'],
+    },
+  },
+  {
+    name: 'read_persona',
+    description:
+      'Read the raw contents of persona.md to inspect Prawn\'s current rules, behavioral guidelines, and personality configuration when asked by the operator.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {},
     },
   },
 ];
@@ -665,6 +690,36 @@ async function executeToolCall(
         };
       }
 
+      case 'search_web': {
+        const query = String(args.query ?? '').trim();
+        if (!query) {
+          return failure(name, 'No search query was provided.', 'Missing search query');
+        }
+        const data = await searchWeb(query);
+        if (!data.found) {
+          return {
+            result: { found: false, message: data.message ?? `No web results found for "${query}".` },
+            summary: { tool: name, summary: `Web search: no results for "${query}"`, ok: true },
+          };
+        }
+        return {
+          result: { found: true, results: data.results },
+          summary: {
+            tool: name,
+            summary: `Web search: ${data.results?.length ?? 0} result(s) for "${query}"`,
+            ok: true,
+          },
+        };
+      }
+
+      case 'read_persona': {
+        const text = await getRawPersonaText();
+        return {
+          result: { personaText: text },
+          summary: { tool: name, summary: 'Read persona.md contents', ok: true },
+        };
+      }
+
       default:
         return failure(name, `Unknown tool: ${name}`, `Unknown tool ${name}`);
     }
@@ -726,19 +781,26 @@ function parseGeminiError(err: unknown, model: string): ParsedGeminiError {
     }
   }
 
+  let retryDurationStr = '';
+  const matchRetry = /retry in\s+([^\.]+)/i.exec(apiMessage);
+  if (matchRetry) {
+    retryDurationStr = matchRetry[1].trim();
+  }
+
   const isDailyQuota =
     isQuota &&
     (/PerDay|FreeTier|per day/i.test(`${quotaId} ${apiMessage}`) ||
-      (retryDelayMs !== undefined && retryDelayMs > 120_000));
+      (retryDelayMs !== undefined && retryDelayMs > 120_000) ||
+      Boolean(retryDurationStr));
 
   let friendlyMessage: string;
   if (isDailyQuota) {
-    const retryHint = retryDelayMs
+    const timeDisplay = retryDurationStr || (retryDelayMs
       ? retryDelayMs >= 3600_000
-        ? `~${Math.round(retryDelayMs / 3600_000)}h`
-        : `~${Math.ceil(retryDelayMs / 60_000)}m`
-      : 'later';
-    friendlyMessage = `Gemini free-tier daily quota reached for ${model} (retry ${retryHint}, or attach a billing-enabled key in Settings > Secrets).`;
+        ? `${Math.round(retryDelayMs / 3600_000)}h`
+        : `${Math.ceil(retryDelayMs / 60_000)}m`
+      : 'shortly');
+    friendlyMessage = `Gemini quota reached for ${model} (resets in ${timeDisplay}).`;
   } else if (isQuota) {
     friendlyMessage = `Gemini rate limit hit on ${model}; try again shortly.`;
   } else if (apiCode === 400 || apiCode === 403 || apiStatus === 'PERMISSION_DENIED') {
@@ -751,8 +813,13 @@ function parseGeminiError(err: unknown, model: string): ParsedGeminiError {
 }
 
 function getCandidateModels(): string[] {
-  const candidates =
-    MODEL === FALLBACK_LITE_MODEL ? [MODEL] : [MODEL, FALLBACK_LITE_MODEL];
+  const baseCandidates = [
+    MODEL,
+    'gemini-3.5-flash-lite',
+    'gemini-3.5-flash',
+  ];
+  // Deduplicate while preserving order
+  const candidates = Array.from(new Set(baseCandidates));
   const now = Date.now();
   const available = candidates.filter((m) => (modelCooldownUntil.get(m) ?? 0) <= now);
   return available.length > 0 ? available : [candidates[candidates.length - 1]];
@@ -864,8 +931,8 @@ async function buildSystemInstruction(opts: {
     `Current local time (${settings.timezone}): ${local}. ISO UTC: ${now.toISOString()}. Today: ${getTodayDateString(settings.timezone)}.`,
     opts.withTools
       ? [
-          'Your tools: Google Search (built-in live web search), search_wikipedia (Wikipedia article lookup), reminders, tasks, update_memory, and read_chat_logs.',
-          'SEARCH POLICY: You must ONLY use Google Search or search_wikipedia when the operator explicitly asks you to search, look up, check, or verify something. Never search unsolicited or on normal conversational messages.',
+          'Your tools: search_web (live web search), search_wikipedia (Wikipedia article lookup), read_persona (read persona.md), reminders, tasks, update_memory, and read_chat_logs.',
+          'SEARCH POLICY: You must ONLY use search_web or search_wikipedia when the operator explicitly asks you to search, look up, check, or verify something. Never search unsolicited or on normal conversational messages.',
           'PRESENTATION POLICY: When answering using search results or Wikipedia, assimilate the information completely into your own concise, shy, natural voice and persona. Do NOT post URLs, hyperlinks, website addresses, or bracketed citation markers (like [1], [2], or [source]) in your message.',
           'Reminders: use dueInMinutes for relative times and dueLocal (YYYY-MM-DD HH:mm in the local timezone above) for clock times. If no time was given, ask. Never guess one.',
           'After a tool succeeds, confirm the exact title and time or date in your own voice. If a tool fails, say what failed in your own voice. If it lists candidates, ask which one.',
@@ -1020,7 +1087,9 @@ export async function runChatTurn(ctx: ChatTurnContext): Promise<{
   const toolLabel = (name: string): string => {
     if (name === 'read_chat_logs') return 'Reading chat logs…';
     if (name === 'update_memory') return 'Updating memory…';
+    if (name === 'search_web') return 'Searching the web…';
     if (name === 'search_wikipedia') return 'Searching Wikipedia…';
+    if (name === 'read_persona') return 'Reading persona notes…';
     if (name.includes('reminder')) return 'Checking reminders…';
     if (name.includes('task')) return 'Checking tasks…';
     return 'Checking tools…';
@@ -1049,11 +1118,7 @@ export async function runChatTurn(ctx: ChatTurnContext): Promise<{
         response = await generate(ai, contents, (model) => ({
           ...baseConfig(model),
           systemInstruction,
-          tools: [
-            { googleSearch: {} },
-            { functionDeclarations: toolDeclarations },
-          ],
-          toolConfig: { includeServerSideToolInvocations: true },
+          tools: [{ functionDeclarations: toolDeclarations }],
         }));
       } finally {
         clearTimeout(stuckTimer);
@@ -1061,11 +1126,6 @@ export async function runChatTurn(ctx: ChatTurnContext): Promise<{
 
       if (stuckWarned) {
         recordActivityEvent('info', 'Model responded after delay');
-      }
-
-      const searchQueries = response.candidates?.[0]?.groundingMetadata?.webSearchQueries;
-      if (searchQueries && searchQueries.length > 0) {
-        recordActivityEvent('info', `Searched Google: ${searchQueries.join('; ')}`);
       }
 
       const candidateContent = response.candidates?.[0]?.content;
@@ -1113,7 +1173,9 @@ export async function runChatTurn(ctx: ChatTurnContext): Promise<{
               ? `Failed to read logs: ${summary.summary}`
               : `Tool failed: ${summary.summary}`,
           );
-        } else if (toolName === 'search_wikipedia') {
+        } else if (toolName === 'search_web' || toolName === 'search_wikipedia') {
+          recordActivityEvent('info', summary.summary);
+        } else if (toolName === 'read_persona') {
           recordActivityEvent('info', summary.summary);
         } else if (toolName === 'read_chat_logs') {
           recordActivityEvent('info', summary.summary);
@@ -1150,8 +1212,8 @@ export async function runChatTurn(ctx: ChatTurnContext): Promise<{
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : String(err);
     if (/rate limit|quota|RESOURCE_EXHAUSTED|429/i.test(errMsg)) {
-      finalText = VOICE.rateLimited;
-      recordActivityEvent('warn', 'All models rate limited — replied with pause notice');
+      finalText = `...i'm a bit overwhelmed right now (${errMsg}). give me a couple minutes to recharge...`;
+      recordActivityEvent('warn', `All models rate limited: ${errMsg}`);
       finishBotActivity('Paused for rate limit');
     } else if (/GEMINI_API_KEY/i.test(errMsg)) {
       finalText = VOICE.missingKey;

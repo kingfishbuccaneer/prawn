@@ -36,3 +36,16 @@ export async function loadPersona(
   }
   return text.replace(/\{\{name\}\}/g, vars.name).replace(/\{\{operator\}\}/g, vars.operator);
 }
+
+export async function getRawPersonaText(): Promise<string> {
+  try {
+    const stat = await fs.stat(PERSONA_FILE);
+    if (!cache || cache.mtimeMs !== stat.mtimeMs) {
+      cache = { mtimeMs: stat.mtimeMs, text: await fs.readFile(PERSONA_FILE, 'utf8') };
+    }
+    return cache.text;
+  } catch {
+    return 'persona.md not found.';
+  }
+}
+
